@@ -56,7 +56,7 @@ python3 -V
 
 *CloudShell returns 12 for a valid account ID.*
 
-Generate unique names and validate the [template](stockpilot.json). Save both names for cleanup. The command checks the template structure. Resource quotas are checked later during deployment.
+Generate unique names and save both values for cleanup. Clone the repository and enter the new directory.
 
 ```bash
 export STACK=stockpilot-$(openssl rand -hex 3)
@@ -64,6 +64,92 @@ export BUCKET=$STACK-$(openssl rand -hex 6)
 echo "$STACK $BUCKET"
 git clone --depth 1 https://github.com/higorbarbosa/hands-on-bedrock-mcp-servers.git "$STACK"
 cd "$STACK"
+```
+
+#### Explore the project
+
+You’re in the folder named after your future stack. So far you’ve only downloaded files. Run the following from this folder and keep it as your working directory throughout the lab.
+
+```bash
+pwd
+ls -1
+ls -1 code sample
+```
+
+Look for three parts. The template describes what runs in AWS, the Python client runs the experiment in CloudShell, and the HTML file lets you inspect the results on your computer.
+
+[stockpilot.json](stockpilot.json) — The CloudFormation template you’ll upload to S3. The server code is already embedded. This is the only file you need to upload.
+
+[code/server.py](code/server.py) and [code/build.py](code/build.py) — The first defines both servers. The second packages that source into the Lambda function and the ECS task definition. Only run `python3 code/build.py` if you edit the server or infrastructure before deployment.
+
+[lab.py](lab.py) — Your entry point in CloudShell. It reads the stack outputs, signs in the test users and runs the commands you’ll see below. The seed command starts a fresh local results.json file. Later commands add observations to it.
+
+[code/verify_sdk.py](code/verify_sdk.py) and [code/validate.py](code/validate.py) — The first makes live MCP calls through the official SDK. The second checks the saved data locally. You can try `python3 code/validate.py` now. With no arguments, it uses the sample run and should report a shortage of 13 keyboards.
+
+[report.py](report.py) combines [code/view.html](code/view.html) with [sample/run.json](sample/run.json), a recorded run. To replace the included [report.html](report.html) with your own dashboard, pass results.json to report.py after testing.
+
+The architecture and images folders hold the illustrations for this guide. If you can’t find lab.py, check the path from pwd and return to the repository root before continuing.
+
+#### What will CloudFormation create?
+
+Follow a request for K42. Cognito issues the access token and the HTTP API checks it on both POST routes. The same Lambda function receives both requests. On /lambda it can read the catalog with dynamodb:GetItem. On /ecs it forwards the request to an internal load balancer that reaches one Fargate task. The task role also allows dynamodb:PutItem so the container can save reports.
+
+The stack includes a VPC, two subnets, security groups, a DynamoDB gateway endpoint and log groups. The Lambda function has active X-Ray tracing. The staging bucket is separate. Your CloudShell identity calls Bedrock directly, so the template provisions no model endpoint. The ALB and task start accruing charges during deployment.
+
+#### How do the MCP servers work?
+
+Open [rpc in server.py](code/server.py#L45-L76). The following excerpts are for reading. The client first sends initialize. Both servers return their protocol version and advertise tool support. With listChanged set to false, the client must request a fresh list when the catalog changes.
+
+```python
+if method=="initialize":
+    return reply(dict(protocolVersion=VERSION,capabilities={"tools":{"listChanged":False}},
+                      serverInfo={"name":"stockpilot-"+backend,"version":"1.0"}))
+```
+
+For tools/list, the server chooses a catalog based on the backend and filters it by caller. Notice what happens to the report tools when the user is a viewer.
+
+```python
+if not manager:
+    for n in ["generate_restock_report","get_job_status"]:tools.pop(n,None)
+if method=="tools/list":return reply({"tools":[spec(k,v) for k,v in tools.items()]})
+```
+
+When tools/call arrives, the server checks the name against the allowed set again, validates the arguments and only then calls the implementation. Try tracing check_inventory with a missing sku. The request stops before the database lookup.
+
+```python
+if method!="tools/call":return reply({"code":-32601,"message":"Method not found"},True)
+name=params.get("name")
+args=params.get("arguments",{})
+if not isinstance(name,str) or name not in tools:
+    return reply({"code":-32602,"message":"Unknown or unauthorized tool"},True)
+key=spec(name,"")["inputSchema"]["required"][0]
+if not isinstance(args,dict) or set(args)!={key} or not isinstance(args[key],str) or not 1<=len(args[key])<=64:
+    return reply({"code":-32602,"message":"Expected one "+key},True)
+value=call(name,args,manager)
+```
+
+#### How does Amazon Bedrock use a tool?
+
+In [the chat command](lab.py#L112-L130), the client maps the name, description and MCP input schema to a Bedrock toolSpec. It offers one tool per Converse call. For K42, it asks for stock first and demand second.
+
+```python
+tool=dict(name=name,description=spec['description'],inputSchema={'json':spec['inputSchema']})
+response=br.converse(modelId='amazon.nova-micro-v1:0',messages=messages,
+  toolConfig=dict(tools=[dict(toolSpec=tool)],toolChoice={'any':{}}),inferenceConfig=dict(maxTokens=120,temperature=0))
+```
+
+Nova Micro proposes a toolUse. The client checks the name and SKU before sending tools/call. The assertions below are lab checks. In production, enforce validation with explicit error handling even when Python optimizations are enabled.
+
+```python
+msg=response['output']['message']
+use=next(block['toolUse'] for block in msg['content'] if 'toolUse' in block)
+assert use['name']==name and use['input']=={'sku':sku},use
+data=call(h,name,use['input'])[0]
+```
+
+The host combines both numbers in a new ConverseStream prompt. You’ll compare that sentence with the balance calculated in code. First, validate the template. This checks its structure and reports the required capabilities without deploying resources.
+
+```bash
 aws cloudformation validate-template --template-body file://stockpilot.json --query '[Description,Capabilities]'
 ```
 

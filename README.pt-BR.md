@@ -56,7 +56,7 @@ python3 -V
 
 *O CloudShell retorna 12 para o tamanho do ID da conta.*
 
-Gere nomes exclusivos e valide o [modelo](stockpilot.json). Anote os dois nomes para a limpeza. Esse comando verifica a estrutura do arquivo. As cotas entram em jogo durante a implantação.
+Gere nomes exclusivos e anote os dois valores para a limpeza. Clone o repositório e entre na pasta criada.
 
 ```bash
 export STACK=stockpilot-$(openssl rand -hex 3)
@@ -64,6 +64,92 @@ export BUCKET=$STACK-$(openssl rand -hex 6)
 echo "$STACK $BUCKET"
 git clone --depth 1 https://github.com/higorbarbosa/hands-on-bedrock-mcp-servers.git "$STACK"
 cd "$STACK"
+```
+
+#### Conhecendo a estrutura do projeto
+
+Você está na pasta que recebeu o nome da futura stack. Até aqui, você só baixou arquivos. Rode o comando abaixo e mantenha essa pasta como diretório de trabalho até o fim do lab.
+
+```bash
+pwd
+ls -1
+ls -1 code sample
+```
+
+Procure três partes. O template descreve o que vai rodar na AWS, o cliente Python conduz o experimento no CloudShell e o arquivo HTML permite explorar os resultados no seu computador.
+
+[stockpilot.json](stockpilot.json) — É o template do CloudFormation que você vai enviar ao S3. O código dos servidores já está embutido. Basta enviar esse arquivo.
+
+[code/server.py](code/server.py) e [code/build.py](code/build.py) — O primeiro implementa os dois servidores. O segundo inclui esse código na função Lambda e na definição de tarefa do ECS. Só rode `python3 code/build.py` se alterar o servidor ou a infraestrutura antes da implantação.
+
+[lab.py](lab.py) — É por aqui que você começa os testes no CloudShell. O script lê as saídas da stack, autentica os usuários de teste e executa os comandos das próximas etapas. O comando seed inicia um novo arquivo local results.json. Os demais acrescentam os resultados.
+
+[code/verify_sdk.py](code/verify_sdk.py) e [code/validate.py](code/validate.py) — O primeiro faz chamadas reais com o SDK oficial do MCP. O segundo confere os dados salvos localmente. Experimente rodar `python3 code/validate.py` agora. Sem argumentos, ele lê a execução de exemplo e deve indicar que faltam 13 teclados.
+
+[report.py](report.py) combina a interface [code/view.html](code/view.html) com os dados de uma execução real em [sample/run.json](sample/run.json). Para substituir o painel [report.html](report.html) pelo seu, passe results.json ao report.py depois dos testes.
+
+As pastas architecture e images guardam as ilustrações do guia. Se o lab.py não aparecer, confira o caminho exibido por pwd e volte à raiz do repositório antes de continuar.
+
+#### O que o CloudFormation vai criar na AWS?
+
+Acompanhe uma consulta ao K42. O Cognito emite o token de acesso e a API HTTP o valida nas duas rotas POST. A mesma função Lambda recebe as duas chamadas. Em /lambda, ela consulta o catálogo com dynamodb:GetItem. Em /ecs, encaminha a solicitação a um balanceador interno que atende uma tarefa no Fargate. A função IAM da tarefa também permite dynamodb:PutItem para gravar relatórios.
+
+A stack inclui uma VPC, duas sub-redes, grupos de segurança, um endpoint de gateway para o DynamoDB e grupos de logs. A Lambda usa rastreamento ativo do X-Ray. O bucket temporário fica fora da stack. A identidade do CloudShell invoca o Bedrock diretamente, sem provisionar um endpoint de modelo. O ALB e a tarefa começam a gerar custos durante a implantação.
+
+#### Como funcionam os servidores MCP?
+
+Abra a [função rpc em server.py](code/server.py#L45-L76). Os trechos a seguir são para leitura. Primeiro o cliente envia initialize. Os dois servidores devolvem a versão do protocolo e informam que oferecem ferramentas. Como listChanged vale false, o cliente precisa pedir uma nova lista quando o catálogo mudar.
+
+```python
+if method=="initialize":
+    return reply(dict(protocolVersion=VERSION,capabilities={"tools":{"listChanged":False}},
+                      serverInfo={"name":"stockpilot-"+backend,"version":"1.0"}))
+```
+
+Em tools/list, o servidor escolhe o catálogo conforme o destino e filtra as operações pela permissão do usuário. Observe o que acontece com as ferramentas de relatório quando o usuário é um vendedor.
+
+```python
+if not manager:
+    for n in ["generate_restock_report","get_job_status"]:tools.pop(n,None)
+if method=="tools/list":return reply({"tools":[spec(k,v) for k,v in tools.items()]})
+```
+
+Quando chega tools/call, o servidor volta a conferir se o nome está entre as ferramentas permitidas, valida os argumentos e só então executa a operação. Imagine uma chamada a check_inventory sem sku. Ela para antes da consulta ao banco.
+
+```python
+if method!="tools/call":return reply({"code":-32601,"message":"Method not found"},True)
+name=params.get("name")
+args=params.get("arguments",{})
+if not isinstance(name,str) or name not in tools:
+    return reply({"code":-32602,"message":"Unknown or unauthorized tool"},True)
+key=spec(name,"")["inputSchema"]["required"][0]
+if not isinstance(args,dict) or set(args)!={key} or not isinstance(args[key],str) or not 1<=len(args[key])<=64:
+    return reply({"code":-32602,"message":"Expected one "+key},True)
+value=call(name,args,manager)
+```
+
+#### Como o Amazon Bedrock usa uma ferramenta?
+
+No [comando chat](lab.py#L112-L130), o cliente adapta o nome, a descrição e o esquema de entrada do MCP ao formato toolSpec do Bedrock. Ele oferece uma ferramenta por chamada Converse. Para o K42, consulta primeiro o estoque e depois a demanda.
+
+```python
+tool=dict(name=name,description=spec['description'],inputSchema={'json':spec['inputSchema']})
+response=br.converse(modelId='amazon.nova-micro-v1:0',messages=messages,
+  toolConfig=dict(tools=[dict(toolSpec=tool)],toolChoice={'any':{}}),inferenceConfig=dict(maxTokens=120,temperature=0))
+```
+
+O Nova Micro propõe um toolUse. O cliente confere o nome e o SKU antes de enviar tools/call. Os asserts abaixo são verificações do lab. Em produção, valide a entrada com tratamento explícito de erros mesmo quando as otimizações do Python estiverem ativas.
+
+```python
+msg=response['output']['message']
+use=next(block['toolUse'] for block in msg['content'] if 'toolUse' in block)
+assert use['name']==name and use['input']=={'sku':sku},use
+data=call(h,name,use['input'])[0]
+```
+
+A aplicação reúne os dois números em um novo prompt para o ConverseStream. Depois você vai comparar a frase gerada com o saldo calculado em código. Antes disso, valide o template. A validação confere a estrutura e informa as capacidades necessárias sem criar recursos.
+
+```bash
 aws cloudformation validate-template --template-body file://stockpilot.json --query '[Description,Capabilities]'
 ```
 
