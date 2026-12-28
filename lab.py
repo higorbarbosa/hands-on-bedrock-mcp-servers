@@ -134,5 +134,6 @@ else:
                 answer+=text
             print(answer,ttft,'ms to first text')
             D['chat'].append(dict(sku=sku,stock=stock,forecast=forecast,answer=answer,ttft=ttft,total=round(1000*(time.perf_counter()-start))))
+    elif cmd=='sdk':pass
     else:raise SystemExit('seed | discover | security | benchmark | chat')
 file.write_text(json.dumps(D,indent=2))
