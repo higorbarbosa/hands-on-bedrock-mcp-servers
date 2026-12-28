@@ -98,9 +98,10 @@ else:
             print(h,'first probe after discovery',probe(h))
         for w in [1,3]:
             for h in hosts:
+                time.sleep(2.5)
                 t=time.perf_counter()
-                with ThreadPoolExecutor(w) as pool:xs=list(pool.map(probe,[h]*24))
-                row=dict(server=h,workers=w,mean=round(statistics.mean(xs),1),p95=sorted(xs)[22],rps=round(24/(time.perf_counter()-t),2))
+                with ThreadPoolExecutor(w) as pool:xs=list(pool.map(probe,[h]*18))
+                row=dict(server=h,workers=w,mean=round(statistics.mean(xs),1),p95=sorted(xs)[17],rps=round(18/(time.perf_counter()-t),2))
                 print(row)
                 D['bench'].append(dict(**row,samples=xs))
     elif cmd=='chat':
@@ -110,7 +111,7 @@ else:
             messages=[]
             for h,name,question in [('lambda','check_inventory',f'Check stock for SKU {sku}.'),('ecs','forecast_demand',f'Forecast next week for SKU {sku}.')]:
                 spec=next(x for x in catalog[h] if x['name']==name)
-                messages.append(dict(role='user',content=[dict(text=question)]))
+                messages=[dict(role='user',content=[dict(text=question)])]
                 tool=dict(name=name,description=spec['description'],inputSchema={'json':spec['inputSchema']})
                 response=br.converse(modelId='amazon.nova-micro-v1:0',messages=messages,
                   toolConfig=dict(tools=[dict(toolSpec=tool)],toolChoice={'any':{}}),inferenceConfig=dict(maxTokens=120,temperature=0))
@@ -122,7 +123,7 @@ else:
                 messages.extend([msg,dict(role='user',content=[dict(toolResult=dict(toolUseId=use['toolUseId'],content=[dict(json=data)]))])])
                 if h=='lambda':stock=data['stock']
                 else:forecast=data['next7days']
-                messages=[dict(role='user',content=[dict(text=f'{sku} stock: {stock}')]),dict(role='assistant',content=[dict(text='Stock recorded.')])]
+
             prompt=f'SKU {sku} has {stock} units, projected demand {forecast} units in seven days. Will we run out? Give the shortage or surplus in one sentence.'
             start=time.perf_counter()
             events=br.converse_stream(modelId='amazon.nova-micro-v1:0',messages=[dict(role='user',content=[dict(text=prompt)])],inferenceConfig=dict(temperature=0,maxTokens=90))['stream']
