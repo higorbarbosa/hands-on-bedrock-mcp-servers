@@ -1,0 +1,732 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "StockPilot | Two MCP backends with a common JWT boundary. Use us-east-1.",
+  "Resources": {
+    "Network": {
+      "Type": "AWS::EC2::VPC",
+      "Properties": {
+        "CidrBlock": "10.74.0.0/16",
+        "EnableDnsSupport": true,
+        "EnableDnsHostnames": true
+      }
+    },
+    "Internet": {
+      "Type": "AWS::EC2::InternetGateway",
+      "Properties": {}
+    },
+    "Attach": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "InternetGatewayId": {
+          "Ref": "Internet"
+        }
+      }
+    },
+    "Routes": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        }
+      }
+    },
+    "PublicRoute": {
+      "Type": "AWS::EC2::Route",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "Routes"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {
+          "Ref": "Internet"
+        }
+      },
+      "DependsOn": "Attach"
+    },
+    "EastA": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "CidrBlock": "10.74.0.0/24",
+        "AvailabilityZone": {
+          "Fn::Select": [
+            0,
+            {
+              "Fn::GetAZs": ""
+            }
+          ]
+        }
+      }
+    },
+    "BindEastA": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "Routes"
+        },
+        "SubnetId": {
+          "Ref": "EastA"
+        }
+      }
+    },
+    "EastB": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "CidrBlock": "10.74.1.0/24",
+        "AvailabilityZone": {
+          "Fn::Select": [
+            1,
+            {
+              "Fn::GetAZs": ""
+            }
+          ]
+        }
+      }
+    },
+    "BindEastB": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "Routes"
+        },
+        "SubnetId": {
+          "Ref": "EastB"
+        }
+      }
+    },
+    "DdbGateway": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Properties": {
+        "ServiceName": "com.amazonaws.us-east-1.dynamodb",
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "RouteTableIds": [
+          {
+            "Ref": "Routes"
+          }
+        ]
+      }
+    },
+    "ClientSG": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "ClientSG",
+        "VpcId": {
+          "Ref": "Network"
+        }
+      }
+    },
+    "LoadBalancerSG": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "LoadBalancerSG",
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "SecurityGroupIngress": [
+          {
+            "SourceSecurityGroupId": {
+              "Ref": "ClientSG"
+            },
+            "IpProtocol": "tcp",
+            "FromPort": 80,
+            "ToPort": 80
+          }
+        ]
+      }
+    },
+    "ContainerSG": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "ContainerSG",
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "SecurityGroupIngress": [
+          {
+            "SourceSecurityGroupId": {
+              "Ref": "LoadBalancerSG"
+            },
+            "IpProtocol": "tcp",
+            "FromPort": 8080,
+            "ToPort": 8080
+          }
+        ]
+      }
+    },
+    "Balancer": {
+      "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+      "Properties": {
+        "Scheme": "internal",
+        "Subnets": [
+          {
+            "Ref": "EastA"
+          },
+          {
+            "Ref": "EastB"
+          }
+        ],
+        "SecurityGroups": [
+          {
+            "Ref": "LoadBalancerSG"
+          }
+        ]
+      }
+    },
+    "Targets": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "Port": 8080,
+        "Protocol": "HTTP",
+        "TargetType": "ip",
+        "HealthCheckPath": "/health",
+        "HealthCheckIntervalSeconds": 10,
+        "HealthyThresholdCount": 2,
+        "TargetGroupAttributes": [
+          {
+            "Key": "deregistration_delay.timeout_seconds",
+            "Value": "10"
+          }
+        ]
+      }
+    },
+    "Listener": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "Balancer"
+        },
+        "Port": 80,
+        "Protocol": "HTTP",
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "Targets"
+            }
+          }
+        ]
+      }
+    },
+    "Catalog": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "pk",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "pk",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "TaskLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 1
+      }
+    },
+    "RouterLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Join": [
+            "",
+            [
+              "/aws/lambda/",
+              {
+                "Ref": "AWS::StackName"
+              }
+            ]
+          ]
+        },
+        "RetentionInDays": 1
+      }
+    },
+    "PullAndLog": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+        ],
+        "Policies": []
+      }
+    },
+    "AnalysisAccess": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [],
+        "Policies": [
+          {
+            "PolicyName": "Catalog",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Catalog",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "LookupAccess": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole",
+          "arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess"
+        ],
+        "Policies": [
+          {
+            "PolicyName": "Catalog",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Catalog",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "Cluster": {
+      "Type": "AWS::ECS::Cluster",
+      "Properties": {
+        "ClusterName": {
+          "Ref": "AWS::StackName"
+        }
+      }
+    },
+    "Definition": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Cpu": "256",
+        "Memory": "512",
+        "NetworkMode": "awsvpc",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "PullAndLog",
+            "Arn"
+          ]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": [
+            "AnalysisAccess",
+            "Arn"
+          ]
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "analysis",
+            "Image": "public.ecr.aws/lambda/python:3.13",
+            "EntryPoint": [
+              "/var/lang/bin/python3.13",
+              "-c"
+            ],
+            "Command": [
+              "\"\"\"Stateless JSON-only MCP over Streamable HTTP. Shared by Lambda and ECS.\"\"\"\nimport json, os, time, uuid, threading, urllib.request, base64\nfrom http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\nimport boto3\n\ntable = boto3.resource(\"dynamodb\").Table(os.environ[\"TABLE\"])\nVERSION = \"2025-06-18\"\nquick = {\"get_product\":\"Product name and SKU\", \"check_inventory\":\"Stock on hand in units\",\n         \"get_product_price\":\"Unit price in USD\", \"get_order_status\":\"Look up an order by order ID\"}\ndeep = {\"check_inventory\":\"Stock on hand in units\", \"analyze_sales\":\"Units sold over the past seven days\",\n        \"forecast_demand\":\"Project next week's sales from the previous week\",\n        \"generate_restock_report\":\"Start a restock calculation for one SKU\",\n        \"get_job_status\":\"Read a restock job by job ID\"}\ndef get(key):\n    return table.get_item(Key={\"pk\":key},ConsistentRead=True).get(\"Item\")\ndef spec(name,desc):\n    key = {\"get_job_status\":\"job\",\"get_order_status\":\"order\"}.get(name,\"sku\")\n    return dict(name=name,description=desc,inputSchema=dict(type=\"object\",required=[key],\n        properties={key:dict(type=\"string\",description=key+\" identifier\")},additionalProperties=False))\ndef finish(job,shortage):\n    # One thread per synthetic report. This is not a durable queue.\n    db=boto3.resource(\"dynamodb\").Table(os.environ[\"TABLE\"])\n    db.put_item(Item=dict(pk=job,state=\"DONE\",units=shortage))\ndef call(name,args,manager):\n    if name==\"get_order_status\":\n        o=get(\"ORDER#\"+args[\"order\"])\n        return {\"status\":o[\"status\"]} if o else None\n    if name==\"get_job_status\":\n        if not manager: raise PermissionError\n        return get(\"JOB#\"+args[\"job\"])\n    sku=args[\"sku\"]\n    item=get(\"SKU#\"+sku)\n    if not item:return None\n    stock=int(item[\"stock\"])\n    week=sum(map(int,item[\"sales\"]))\n    if name==\"generate_restock_report\":\n        if not manager:raise PermissionError\n        job=uuid.uuid4().hex\n        table.put_item(Item={\"pk\":\"JOB#\"+job,\"state\":\"QUEUED\",\"sku\":sku})\n        threading.Thread(target=finish,args=(\"JOB#\"+job,max(0,week-stock))).start()\n        return {\"job\":job,\"state\":\"QUEUED\"}\n    return {\"get_product\":{\"sku\":sku,\"name\":item[\"name\"]},\"check_inventory\":{\"sku\":sku,\"stock\":stock},\n        \"get_product_price\":{\"usd\":float(item[\"price\"])},\"analyze_sales\":{\"units\":week},\n        \"forecast_demand\":{\"sku\":sku,\"next7days\":week},\"get_supplier\":{\"supplier\":item[\"supplier\"]}}[name]\ndef rpc(req,backend,manager):\n    mid=req.get(\"id\")\n    method=req.get(\"method\")\n    params=req.get(\"params\",{})\n    def reply(data,error=False):\n        return {\"jsonrpc\":\"2.0\",\"id\":mid,(\"error\" if error else \"result\"):data}\n    if req.get(\"jsonrpc\")!=\"2.0\" or not isinstance(method,str):\n        return reply({\"code\":-32600,\"message\":\"Invalid request\"},True)\n    if \"id\" not in req:return None\n    if method==\"initialize\":\n        return reply(dict(protocolVersion=VERSION,capabilities={\"tools\":{\"listChanged\":False}},\n                          serverInfo={\"name\":\"stockpilot-\"+backend,\"version\":\"1.0\"}))\n    if method==\"ping\":return reply({})\n    if not isinstance(params,dict):return reply({\"code\":-32602,\"message\":\"Invalid params\"},True)\n    tools=dict(quick if backend==\"lambda\" else deep)\n    if backend==\"lambda\" and method==\"tools/list\" and get(\"FEATURE#supplier\"):\n        tools[\"get_supplier\"]=\"Find a supplier by SKU\"\n    if backend==\"lambda\" and method==\"tools/call\" and params.get(\"name\")==\"get_supplier\" and get(\"FEATURE#supplier\"):\n        tools[\"get_supplier\"]=\"Find a supplier by SKU\"\n    if not manager:\n        for n in [\"generate_restock_report\",\"get_job_status\"]:tools.pop(n,None)\n    if method==\"tools/list\":return reply({\"tools\":[spec(k,v) for k,v in tools.items()]})\n    if method!=\"tools/call\":return reply({\"code\":-32601,\"message\":\"Method not found\"},True)\n    name=params.get(\"name\")\n    args=params.get(\"arguments\",{})\n    if not isinstance(name,str) or name not in tools:\n        return reply({\"code\":-32602,\"message\":\"Unknown or unauthorized tool\"},True)\n    key=spec(name,\"\")[\"inputSchema\"][\"required\"][0]\n    if not isinstance(args,dict) or set(args)!={key} or not isinstance(args[key],str) or not 1<=len(args[key])<=64:\n        return reply({\"code\":-32602,\"message\":\"Expected one \"+key},True)\n    value=call(name,args,manager)\n    print(json.dumps(dict(backend=backend,tool=name,id=mid,found=value is not None)),flush=True)\n    return reply({\"content\":[{\"type\":\"text\",\"text\":json.dumps(value or {\"error\":\"Not found\"},default=float)}],\"isError\":value is None})\ndef handler(e,ctx):\n    h=e[\"headers\"]\n    def response(status,b=None):\n        return {\"statusCode\":status,\"headers\":{\"content-type\":\"application/json\"},\"body\":json.dumps(b) if b is not None else \"\"}\n    if h.get(\"origin\"):return response(403)\n    if h.get(\"mcp-protocol-version\",VERSION)!=VERSION:return response(400)\n    claims=e[\"requestContext\"][\"authorizer\"][\"jwt\"][\"claims\"]\n    if claims.get(\"token_use\")!=\"access\":return response(403)\n    manager=claims.get(\"username\")==\"planner\"\n    backend=e[\"rawPath\"].split(\"/\")[-1]\n    try:\n        raw=e.get(\"body\",\"\")\n        req=json.loads(base64.b64decode(raw) if e.get(\"isBase64Encoded\") else raw)\n        if not isinstance(req,dict):return response(400)\n    except ValueError:return response(400)\n    if backend==\"ecs\":\n        # Fixed ALB destination. Never forward the caller's token or role headers.\n        r=urllib.request.Request(\"http://\"+os.environ[\"ALB\"]+\"/mcp\",json.dumps(req).encode(),\n            {\"Content-Type\":\"application/json\",\"X-Planner\":str(int(manager))})\n        with urllib.request.urlopen(r,timeout=8) as res:\n            result=json.loads(res.read() or b\"null\")\n    else:result=rpc(req,\"lambda\",manager)\n    return response(202 if result is None else 200,result)\nclass HTTP(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200 if self.path==\"/health\" else 405)\n        self.end_headers()\n    def do_POST(self):\n        if self.path!=\"/mcp\" or self.headers.get(\"Origin\"):return self.send_error(403)\n        result=rpc(json.loads(self.rfile.read(int(self.headers[\"Content-Length\"]))),\"ecs\",self.headers.get(\"X-Planner\")==\"1\")\n        self.send_response(202 if result is None else 200)\n        self.send_header(\"Content-Type\",\"application/json\")\n        self.end_headers()\n        if result is not None:self.wfile.write(json.dumps(result).encode())\nif __name__==\"__main__\":ThreadingHTTPServer((\"0.0.0.0\",8080),HTTP).serve_forever()\n"
+            ],
+            "Essential": true,
+            "Environment": [
+              {
+                "Name": "TABLE",
+                "Value": {
+                  "Ref": "Catalog"
+                }
+              }
+            ],
+            "PortMappings": [
+              {
+                "ContainerPort": 8080
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "TaskLogs"
+                },
+                "awslogs-region": "us-east-1",
+                "awslogs-stream-prefix": "stock"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "Analysis": {
+      "Type": "AWS::ECS::Service",
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "TaskDefinition": {
+          "Ref": "Definition"
+        },
+        "DesiredCount": 1,
+        "LaunchType": "FARGATE",
+        "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": false
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "Subnets": [
+              {
+                "Ref": "EastA"
+              },
+              {
+                "Ref": "EastB"
+              }
+            ],
+            "SecurityGroups": [
+              {
+                "Ref": "ContainerSG"
+              }
+            ]
+          }
+        },
+        "LoadBalancers": [
+          {
+            "ContainerName": "analysis",
+            "ContainerPort": 8080,
+            "TargetGroupArn": {
+              "Ref": "Targets"
+            }
+          }
+        ]
+      },
+      "DependsOn": [
+        "Listener",
+        "PublicRoute",
+        "BindEastA",
+        "BindEastB"
+      ]
+    },
+    "Router": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "AWS::StackName"
+        },
+        "Runtime": "python3.13",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "LookupAccess",
+            "Arn"
+          ]
+        },
+        "Timeout": 15,
+        "MemorySize": 512,
+        "TracingConfig": {
+          "Mode": "Active"
+        },
+        "VpcConfig": {
+          "SecurityGroupIds": [
+            {
+              "Ref": "ClientSG"
+            }
+          ],
+          "SubnetIds": [
+            {
+              "Ref": "EastA"
+            },
+            {
+              "Ref": "EastB"
+            }
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "TABLE": {
+              "Ref": "Catalog"
+            },
+            "ALB": {
+              "Fn::GetAtt": [
+                "Balancer",
+                "DNSName"
+              ]
+            }
+          }
+        },
+        "Code": {
+          "ZipFile": "\"\"\"Stateless JSON-only MCP over Streamable HTTP. Shared by Lambda and ECS.\"\"\"\nimport json, os, time, uuid, threading, urllib.request, base64\nfrom http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\nimport boto3\n\ntable = boto3.resource(\"dynamodb\").Table(os.environ[\"TABLE\"])\nVERSION = \"2025-06-18\"\nquick = {\"get_product\":\"Product name and SKU\", \"check_inventory\":\"Stock on hand in units\",\n         \"get_product_price\":\"Unit price in USD\", \"get_order_status\":\"Look up an order by order ID\"}\ndeep = {\"check_inventory\":\"Stock on hand in units\", \"analyze_sales\":\"Units sold over the past seven days\",\n        \"forecast_demand\":\"Project next week's sales from the previous week\",\n        \"generate_restock_report\":\"Start a restock calculation for one SKU\",\n        \"get_job_status\":\"Read a restock job by job ID\"}\ndef get(key):\n    return table.get_item(Key={\"pk\":key},ConsistentRead=True).get(\"Item\")\ndef spec(name,desc):\n    key = {\"get_job_status\":\"job\",\"get_order_status\":\"order\"}.get(name,\"sku\")\n    return dict(name=name,description=desc,inputSchema=dict(type=\"object\",required=[key],\n        properties={key:dict(type=\"string\",description=key+\" identifier\")},additionalProperties=False))\ndef finish(job,shortage):\n    # One thread per synthetic report. This is not a durable queue.\n    db=boto3.resource(\"dynamodb\").Table(os.environ[\"TABLE\"])\n    db.put_item(Item=dict(pk=job,state=\"DONE\",units=shortage))\ndef call(name,args,manager):\n    if name==\"get_order_status\":\n        o=get(\"ORDER#\"+args[\"order\"])\n        return {\"status\":o[\"status\"]} if o else None\n    if name==\"get_job_status\":\n        if not manager: raise PermissionError\n        return get(\"JOB#\"+args[\"job\"])\n    sku=args[\"sku\"]\n    item=get(\"SKU#\"+sku)\n    if not item:return None\n    stock=int(item[\"stock\"])\n    week=sum(map(int,item[\"sales\"]))\n    if name==\"generate_restock_report\":\n        if not manager:raise PermissionError\n        job=uuid.uuid4().hex\n        table.put_item(Item={\"pk\":\"JOB#\"+job,\"state\":\"QUEUED\",\"sku\":sku})\n        threading.Thread(target=finish,args=(\"JOB#\"+job,max(0,week-stock))).start()\n        return {\"job\":job,\"state\":\"QUEUED\"}\n    return {\"get_product\":{\"sku\":sku,\"name\":item[\"name\"]},\"check_inventory\":{\"sku\":sku,\"stock\":stock},\n        \"get_product_price\":{\"usd\":float(item[\"price\"])},\"analyze_sales\":{\"units\":week},\n        \"forecast_demand\":{\"sku\":sku,\"next7days\":week},\"get_supplier\":{\"supplier\":item[\"supplier\"]}}[name]\ndef rpc(req,backend,manager):\n    mid=req.get(\"id\")\n    method=req.get(\"method\")\n    params=req.get(\"params\",{})\n    def reply(data,error=False):\n        return {\"jsonrpc\":\"2.0\",\"id\":mid,(\"error\" if error else \"result\"):data}\n    if req.get(\"jsonrpc\")!=\"2.0\" or not isinstance(method,str):\n        return reply({\"code\":-32600,\"message\":\"Invalid request\"},True)\n    if \"id\" not in req:return None\n    if method==\"initialize\":\n        return reply(dict(protocolVersion=VERSION,capabilities={\"tools\":{\"listChanged\":False}},\n                          serverInfo={\"name\":\"stockpilot-\"+backend,\"version\":\"1.0\"}))\n    if method==\"ping\":return reply({})\n    if not isinstance(params,dict):return reply({\"code\":-32602,\"message\":\"Invalid params\"},True)\n    tools=dict(quick if backend==\"lambda\" else deep)\n    if backend==\"lambda\" and method==\"tools/list\" and get(\"FEATURE#supplier\"):\n        tools[\"get_supplier\"]=\"Find a supplier by SKU\"\n    if backend==\"lambda\" and method==\"tools/call\" and params.get(\"name\")==\"get_supplier\" and get(\"FEATURE#supplier\"):\n        tools[\"get_supplier\"]=\"Find a supplier by SKU\"\n    if not manager:\n        for n in [\"generate_restock_report\",\"get_job_status\"]:tools.pop(n,None)\n    if method==\"tools/list\":return reply({\"tools\":[spec(k,v) for k,v in tools.items()]})\n    if method!=\"tools/call\":return reply({\"code\":-32601,\"message\":\"Method not found\"},True)\n    name=params.get(\"name\")\n    args=params.get(\"arguments\",{})\n    if not isinstance(name,str) or name not in tools:\n        return reply({\"code\":-32602,\"message\":\"Unknown or unauthorized tool\"},True)\n    key=spec(name,\"\")[\"inputSchema\"][\"required\"][0]\n    if not isinstance(args,dict) or set(args)!={key} or not isinstance(args[key],str) or not 1<=len(args[key])<=64:\n        return reply({\"code\":-32602,\"message\":\"Expected one \"+key},True)\n    value=call(name,args,manager)\n    print(json.dumps(dict(backend=backend,tool=name,id=mid,found=value is not None)),flush=True)\n    return reply({\"content\":[{\"type\":\"text\",\"text\":json.dumps(value or {\"error\":\"Not found\"},default=float)}],\"isError\":value is None})\ndef handler(e,ctx):\n    h=e[\"headers\"]\n    def response(status,b=None):\n        return {\"statusCode\":status,\"headers\":{\"content-type\":\"application/json\"},\"body\":json.dumps(b) if b is not None else \"\"}\n    if h.get(\"origin\"):return response(403)\n    if h.get(\"mcp-protocol-version\",VERSION)!=VERSION:return response(400)\n    claims=e[\"requestContext\"][\"authorizer\"][\"jwt\"][\"claims\"]\n    if claims.get(\"token_use\")!=\"access\":return response(403)\n    manager=claims.get(\"username\")==\"planner\"\n    backend=e[\"rawPath\"].split(\"/\")[-1]\n    try:\n        raw=e.get(\"body\",\"\")\n        req=json.loads(base64.b64decode(raw) if e.get(\"isBase64Encoded\") else raw)\n        if not isinstance(req,dict):return response(400)\n    except ValueError:return response(400)\n    if backend==\"ecs\":\n        # Fixed ALB destination. Never forward the caller's token or role headers.\n        r=urllib.request.Request(\"http://\"+os.environ[\"ALB\"]+\"/mcp\",json.dumps(req).encode(),\n            {\"Content-Type\":\"application/json\",\"X-Planner\":str(int(manager))})\n        with urllib.request.urlopen(r,timeout=8) as res:\n            result=json.loads(res.read() or b\"null\")\n    else:result=rpc(req,\"lambda\",manager)\n    return response(202 if result is None else 200,result)\nclass HTTP(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200 if self.path==\"/health\" else 405)\n        self.end_headers()\n    def do_POST(self):\n        if self.path!=\"/mcp\" or self.headers.get(\"Origin\"):return self.send_error(403)\n        result=rpc(json.loads(self.rfile.read(int(self.headers[\"Content-Length\"]))),\"ecs\",self.headers.get(\"X-Planner\")==\"1\")\n        self.send_response(202 if result is None else 200)\n        self.send_header(\"Content-Type\",\"application/json\")\n        self.end_headers()\n        if result is not None:self.wfile.write(json.dumps(result).encode())\nif __name__==\"__main__\":ThreadingHTTPServer((\"0.0.0.0\",8080),HTTP).serve_forever()\n"
+        }
+      },
+      "DependsOn": [
+        "RouterLogs",
+        "DdbGateway"
+      ]
+    },
+    "Users": {
+      "Type": "AWS::Cognito::UserPool",
+      "Properties": {
+        "UserPoolName": {
+          "Ref": "AWS::StackName"
+        },
+        "AdminCreateUserConfig": {
+          "AllowAdminCreateUserOnly": true
+        }
+      }
+    },
+    "Client": {
+      "Type": "AWS::Cognito::UserPoolClient",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "Users"
+        },
+        "GenerateSecret": false,
+        "ExplicitAuthFlows": [
+          "ALLOW_ADMIN_USER_PASSWORD_AUTH",
+          "ALLOW_REFRESH_TOKEN_AUTH"
+        ],
+        "AccessTokenValidity": 1
+      }
+    },
+    "Api": {
+      "Type": "AWS::ApiGatewayV2::Api",
+      "Properties": {
+        "Name": {
+          "Ref": "AWS::StackName"
+        },
+        "ProtocolType": "HTTP"
+      }
+    },
+    "Access": {
+      "Type": "AWS::ApiGatewayV2::Authorizer",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "AuthorizerType": "JWT",
+        "Name": "Cognito",
+        "IdentitySource": [
+          "$request.header.Authorization"
+        ],
+        "JwtConfiguration": {
+          "Audience": [
+            {
+              "Ref": "Client"
+            }
+          ],
+          "Issuer": {
+            "Fn::Join": [
+              "",
+              [
+                "https://cognito-idp.us-east-1.amazonaws.com/",
+                {
+                  "Ref": "Users"
+                }
+              ]
+            ]
+          }
+        }
+      }
+    },
+    "Forward": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationUri": {
+          "Fn::GetAtt": [
+            "Router",
+            "Arn"
+          ]
+        },
+        "PayloadFormatVersion": "2.0"
+      }
+    },
+    "LambdaRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "POST /lambda",
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "Access"
+        },
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "Forward"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "EcsRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "POST /ecs",
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "Access"
+        },
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "Forward"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "Stage": {
+      "Type": "AWS::ApiGatewayV2::Stage",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "StageName": "$default",
+        "AutoDeploy": true,
+        "DefaultRouteSettings": {
+          "ThrottlingBurstLimit": 20,
+          "ThrottlingRateLimit": 10
+        }
+      }
+    },
+    "Invoke": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Router"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:aws:execute-api:us-east-1:${AWS::AccountId}:${Api}/*/POST/*"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ApiUrl": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Api",
+          "ApiEndpoint"
+        ]
+      }
+    },
+    "Table": {
+      "Value": {
+        "Ref": "Catalog"
+      }
+    },
+    "Pool": {
+      "Value": {
+        "Ref": "Users"
+      }
+    },
+    "ClientId": {
+      "Value": {
+        "Ref": "Client"
+      }
+    },
+    "LogGroup": {
+      "Value": {
+        "Ref": "TaskLogs"
+      }
+    }
+  }
+}
