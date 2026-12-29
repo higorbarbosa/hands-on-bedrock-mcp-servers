@@ -1,25 +1,25 @@
 # Hands-on | Criando servidores MCP com Amazon Bedrock, AWS Lambda e Amazon ECS
 [English](README.md) · **StockPilot** · AIP-C01 · Skill 2.1.7
 
-Pense na última vez que você perguntou a uma loja se havia um produto disponível. Para responder, o atendente provavelmente consultou o estoque. Se você fizesse a mesma pergunta a um assistente de IA, de onde viria a resposta?
+Quando você pergunta a uma loja se um produto está disponível, o atendente consulta o estoque. Mas como um assistente de IA pode fazer a mesma consulta sem receber as credenciais do banco de dados?
 
-É aí que entra o **Model Context Protocol (MCP)**, um protocolo aberto que permite conectar aplicações de IA a ferramentas e fontes de dados. Ele define como uma aplicação descobre quais operações um sistema oferece, quais dados precisa enviar e como pedir que o sistema execute cada operação.
+Uma forma de resolver esse problema é usar o **Model Context Protocol (MCP)**. Esse protocolo aberto define como uma aplicação de IA descobre quais ferramentas estão disponíveis, quais dados elas exigem e como chamá-las.
 
-Vamos traduzir isso para o exemplo da loja. Consultar o estoque é uma **ferramenta**. O **servidor MCP** que oferece essa ferramenta informa que ela se chama `check_inventory` e precisa de um código de produto, o `sku`. Com essas informações, o **cliente MCP**, que faz parte do assistente, já sabe como pedir a consulta.
+Por exemplo, um **servidor MCP** pode oferecer uma ferramenta chamada `check_inventory` e informar que ela precisa do código do produto (`sku`). O **cliente MCP**, que faz parte da aplicação, usa essa descrição para solicitar a consulta. Quem acessa o banco de dados é o servidor.
 
-E onde entra o modelo? Neste laboratório, o assistente apresenta a ferramenta ao modelo pelo Amazon Bedrock. Se o modelo sugerir uma consulta, o assistente confere os argumentos e encaminha o pedido pelo cliente MCP. Assim, o modelo pode usar a informação de estoque sem receber credenciais do banco de dados.
+## Conhecendo o StockPilot
 
-## O caso de uso do StockPilot
+Imagine que você trabalha em uma rede de varejo com centenas de produtos. Toda semana, a equipe de planejamento compara o estoque de cada item com o histórico de vendas para decidir o que precisa repor. Para um único produto, a conta é simples. O que toma tempo é reunir os dados de vários sistemas e repetir a análise para todo o catálogo.
 
-Na nossa loja fictícia, a equipe de planejamento precisa decidir se já é hora de repor um produto. A pergunta que ela faz ao **StockPilot**, o assistente da loja, é bem direta.
+Para mostrar como um assistente de IA pode ajudar nessa tarefa, criamos o **StockPilot**, uma aplicação fictícia de apoio à reposição de estoque. Vamos acompanhar uma das decisões da equipe usando o teclado de viagem K42 como exemplo.
 
-> Temos teclados de viagem K42 suficientes para os próximos sete dias?
+- Quantos teclados K42 temos em estoque hoje?
+- Quantas unidades vendemos nos últimos sete dias?
+- Se as vendas continuarem nesse ritmo, quantos teclados precisamos comprar para a próxima semana?
 
-Para responder, vamos combinar duas informações. Um servidor MCP no AWS Lambda consulta quantos teclados temos hoje. O outro, executado no Amazon ECS com AWS Fargate, calcula quantas unidades vendemos nos últimos sete dias. Para simplificar, vamos assumir que o ritmo de vendas continuará o mesmo.
+O StockPilot usa o Amazon Bedrock e dois servidores MCP para responder a essas perguntas. Tanto o vendedor (`viewer`) quanto o responsável pelo planejamento (`planner`) podem consultar os números. Só o segundo pode gerar o relatório de reposição. A decisão de compra continua com a equipe.
 
-Tanto o vendedor (`viewer`) quanto o responsável pelo planejamento (`planner`) podem consultar esses números. Só o segundo pode gerar um relatório de reposição. A decisão de comprar continua com a equipe.
-
-Quando os números aparecerem, faça a conta antes de ler a resposta do modelo. Vale a pena guardar o resultado para comparar com o relatório.
+Você vai implantar os servidores na AWS e executar consultas já preparadas no CloudShell. Depois, poderá abrir o painel no navegador e comparar a resposta do modelo com o cálculo do relatório.
 
 ## Dois caminhos para consultar o mesmo estoque
 
@@ -66,19 +66,19 @@ Antes de baixar o projeto, vale saber onde procurar cada coisa. Para reproduzir 
 ├─ 📄 [`stockpilot.json`](stockpilot.json) — é o template que vamos entregar ao CloudFormation. Ele já inclui o código dos dois servidores.<br>
 ├─ 📄 [`code/server.py`](code/server.py) — aqui você pode ver como cada ferramenta consulta o estoque ou calcula a demanda.<br>
 ├─ 📄 [`lab.py`](lab.py) — é o cliente que vamos executar no CloudShell para entrar com os dois perfis e testar as ferramentas.<br>
-└─ 📄 [`report.py`](report.py) — transforma os resultados dos testes em um painel que você pode abrir no navegador.
+└─ 📄 [`report.py`](report.py) — combina o [modelo do painel](code/view.html) com os resultados salvos em `results.json`.
 
 #### ☁️ O que vamos criar na AWS?
 
 Você pode reproduzir toda a arquitetura do diagrama a partir de um único arquivo, o `stockpilot.json`. Vamos guardá-lo em um bucket temporário do Amazon S3 e informar a URL do arquivo ao CloudFormation. A partir daí, o CloudFormation cria e gerencia os recursos em conjunto, em uma *stack*.
 
-Para entender o papel de cada recurso, pense nas três perguntas que o StockPilot precisa responder.
+A stack inclui os dois servidores do diagrama e os recursos que eles compartilham.
 
-- **Quem está fazendo o pedido?** O Cognito identifica o usuário, e o API Gateway verifica o token antes de aceitar a consulta.
-- **Quem vai responder?** A função Lambda resolve a consulta de estoque. Para a previsão de vendas, ela encaminha o pedido por um balanceador interno ao serviço do ECS no Fargate.
-- **De onde vêm os números?** Os dois servidores leem a mesma tabela do DynamoDB, onde também vamos guardar os relatórios de reposição.
+- **Acesso.** O Cognito identifica quem entrou e o API Gateway valida o token nas duas rotas.
+- **Processamento.** A função Lambda atende a consulta de estoque. Para estimar a demanda, ela encaminha a chamada pelo balanceador interno ao serviço do ECS no Fargate.
+- **Armazenamento.** A tabela do DynamoDB reúne os dados dos produtos, o histórico de vendas e os relatórios.
 
-A stack inclui a rede, as permissões e os logs. Já o bucket fica fora dela. Guarde esse detalhe para a hora da limpeza.
+O bucket temporário fica fora da stack. Por isso, vamos removê-lo separadamente no fim do exercício.
 
 #### Confira a sessão e baixe o projeto
 
@@ -372,7 +372,7 @@ Em **DynamoDB → Explore items**, escolha a tabela do laboratório e clique em 
 
 ### 6. O estoque vai durar mais uma semana?
 
-Chegou a hora de voltar à pergunta da equipe de planejamento. Para cada produto, o StockPilot pede ao Nova Micro que use primeiro `check_inventory` e depois `forecast_demand`, em chamadas separadas a `Converse`. Com os dois resultados, pede uma conclusão em uma frase pelo `ConverseStream`.
+Será que a loja precisa comprar mais teclados? O comando `chat` executa a análise para o K42 e depois repete o teste com o mouse M10. Para cada produto, subtraia a demanda prevista do estoque atual antes de ler a resposta do modelo.
 
 Repare que há duas credenciais nessa conversa. O cliente usa as permissões IAM do CloudShell para chamar o Bedrock diretamente, sem criar um endpoint dedicado, e o token do Cognito para acessar a API HTTP.
 
@@ -560,8 +560,8 @@ aws s3api list-buckets --query "length(Buckets[?Name=='$BUCKET'])"
 
 ## Resumo
 
-A loja tinha oito teclados e precisava de mais 13 para cobrir a demanda prevista. Para chegar a essa decisão, o StockPilot consultou dois servidores MCP e respeitou as permissões de quem fez o pedido.
+Com oito teclados em estoque e uma previsão de 21 vendas, a equipe precisa repor **13 unidades**. Para o mouse, o estoque já cobre a demanda.
 
-O detalhe que mais importa para a equipe de planejamento apareceu no fim. Na nossa execução, o modelo recebeu os números certos e mesmo assim trocou falta por sobra. Ao calcular a reposição no servidor, conseguimos conferir a recomendação antes que alguém tomasse uma decisão de compra.
+O StockPilot ilustra duas decisões de projeto. Os servidores MCP controlam quais dados e operações cada perfil pode acessar. Já o cálculo da reposição fica no código, o que permite conferir a recomendação mesmo quando o modelo interpreta o saldo ao contrário.
 
 [Código](code/README.md) · [MCP](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) · [Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use.html) · [AgentCore Gateway](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html) · [Fargate](https://aws.amazon.com/fargate/pricing/) · [ELB](https://aws.amazon.com/elasticloadbalancing/pricing/) · [IPv4](https://aws.amazon.com/vpc/pricing/)

@@ -1,15 +1,25 @@
 # Hands-on | Building MCP Servers with Amazon Bedrock, AWS Lambda and Amazon ECS
 [Português (Brasil)](README.pt-BR.md) · **StockPilot** · AIP-C01 · Skill 2.1.7
 
-When you ask an assistant whether a product is in stock, the answer can change while you type. Even a model that knows every detail of the product needs a way to check the shelf. How do we give it that ability without handing it the keys to the database?
+When you ask a store associate whether an item is available, they check the inventory system. How can an AI assistant do the same thing without getting access to the database credentials?
 
-The **Model Context Protocol (MCP)** gives an application a common way to ask a server what tools it offers, what inputs each accepts and how to run one. The application hosts the MCP client. It decides what to show the model and checks the proposed call before sending it to the server.
+One way is to use the **Model Context Protocol (MCP)**. This open protocol defines how an AI application discovers available tools, learns what inputs they need and calls them.
 
-## The use case
+For example, an **MCP server** can offer a tool called `check_inventory` and specify that it requires a product code (`sku`). The **MCP client** in the application uses that description to request a stock check. The server handles the database query.
 
-At our fictional retailer, a planner wants to know whether the travel keyboard will last another week. StockPilot has to combine two answers. How many units are on hand? How many will customers likely buy? A store associate can check those figures. Only a planner can request a replenishment report. Neither can place an order here.
+## Meet StockPilot
 
-Try to predict the answer for K42 before reading the model output. We’ll run the same test for a mouse and see why it helps to keep the calculation in code.
+Imagine you work for a retailer that carries hundreds of products. Every week, the planning team compares current stock with recent sales to decide what to reorder. The math is simple for one item. Gathering the numbers from several systems and repeating the process across the catalog takes time.
+
+To explore how an AI assistant could help, we built **StockPilot**, a fictional inventory planning application. Let’s follow the team as they decide whether to reorder the K42 travel keyboard.
+
+- How many K42 keyboards do we have on hand?
+- How many did we sell over the past seven days?
+- If sales continue at that pace, how many should we order for next week?
+
+StockPilot uses Amazon Bedrock and two MCP servers to answer these questions. Both a store associate (`viewer`) and a planner (`planner`) can look up the numbers. Only the planner can generate a replenishment report. The team still decides whether to place an order.
+
+You’ll deploy the servers on AWS and run prepared queries in CloudShell. Then you’ll open a dashboard in your browser to compare the model’s answer with the calculation in the report.
 
 ## Two paths to the same inventory
 
@@ -46,11 +56,22 @@ flowchart LR
 #### Explore the project
 
 📂 **hands-on-bedrock-mcp-servers/**<br>
-├─ 📄 [`stockpilot.json`](stockpilot.json) — deployable template<br>
-├─ 📄 [`code/server.py`](code/server.py) — MCP tool implementation<br>
-└─ 📄 [`lab.py`](lab.py) — runs the client
+├─ 📄 [`stockpilot.json`](stockpilot.json) — the CloudFormation template, with both servers already packaged.<br>
+├─ 📄 [`code/server.py`](code/server.py) — the tool implementations, including the stock lookup and demand forecast.<br>
+├─ 📄 [`lab.py`](lab.py) — the client you’ll run in CloudShell to sign in and test both roles.<br>
+└─ 📄 [`report.py`](report.py) — combines the [dashboard template](code/view.html) with your results in `results.json`.
 
-☁️ **What gets created** · `aws s3 mb` — S3 stages the template. CloudFormation creates Cognito for sign-in, an HTTP API, Lambda for direct calls, a load balancer for calls to ECS on Fargate, and DynamoDB for inventory.
+#### ☁️ What will we create on AWS?
+
+You can deploy the entire architecture from one file, `stockpilot.json`. You’ll upload it to a temporary S3 bucket and give CloudFormation the file’s URL. CloudFormation creates and manages the resources in the template as a group called a *stack*.
+
+- **Access.** Cognito signs users in and API Gateway validates their tokens on both routes.
+- **Processing.** Lambda handles stock checks directly. For demand forecasts, it forwards the request through an internal load balancer to the ECS service on Fargate.
+- **Storage.** A DynamoDB table holds product data, sales history and replenishment reports.
+
+The stack also includes a VPC, two subnets, security groups, a DynamoDB gateway endpoint and log groups. Lambda has active X-Ray tracing. The load balancer and Fargate task start accruing charges during deployment. You’ll delete the temporary bucket separately because it sits outside the stack.
+
+#### Check your session and download the project
 
 Open [CloudShell](https://console.aws.amazon.com/cloudshell/home?region=us-east-1) from the console toolbar. Keep this terminal open throughout. The second command prints the length of your account ID so you can check the session privately.
 
@@ -85,25 +106,11 @@ ls -1
 ls -1 code sample
 ```
 
-Look for three parts. The template describes what runs in AWS, the Python client runs the experiment in CloudShell, and the HTML file lets you inspect the results on your computer.
+The path printed by `pwd` should end in the value of `$STACK`. If you don’t see both `lab.py` and `stockpilot.json`, return to the repository root before continuing.
 
-[stockpilot.json](stockpilot.json) — The CloudFormation template you’ll upload to S3. The server code is already embedded. This is the only file you need to upload.
+To try the [validator](code/validate.py) before deploying anything, run `python3 code/validate.py`. With no arguments, it checks the [sample run](sample/run.json) offline. Save the [official SDK test](code/verify_sdk.py) for step 7 because it calls the live servers.
 
-[code/server.py](code/server.py) and [code/build.py](code/build.py) — The first defines both servers. The second packages that source into the Lambda function and the ECS task definition. Only run `python3 code/build.py` if you edit the server or infrastructure before deployment.
-
-[lab.py](lab.py) — Your entry point in CloudShell. It reads the stack outputs, signs in the test users and runs the commands you’ll see below. The seed command starts a fresh local results.json file. Later commands add observations to it.
-
-[code/verify_sdk.py](code/verify_sdk.py) and [code/validate.py](code/validate.py) — The first makes live MCP calls through the official SDK. The second checks the saved data locally. You can try `python3 code/validate.py` now. With no arguments, it uses the sample run and should report a shortage of 13 keyboards.
-
-[report.py](report.py) combines [code/view.html](code/view.html) with [sample/run.json](sample/run.json), a recorded run. To replace the included [report.html](report.html) with your own dashboard, pass results.json to report.py after testing.
-
-The architecture and images folders hold the illustrations for this guide. If you can’t find lab.py, check the path from pwd and return to the repository root before continuing.
-
-#### What will CloudFormation create?
-
-Follow a request for K42. Cognito issues the access token and the HTTP API checks it on both POST routes. The same Lambda function receives both requests. On /lambda it can read the catalog with dynamodb:GetItem. On /ecs it forwards the request to an internal load balancer that reaches one Fargate task. The task role also allows dynamodb:PutItem so the container can save reports.
-
-The stack includes a VPC, two subnets, security groups, a DynamoDB gateway endpoint and log groups. The Lambda function has active X-Ray tracing. The staging bucket is separate. Your CloudShell identity calls Bedrock directly, so the template provisions no model endpoint. The ALB and task start accruing charges during deployment.
+If you change the server code or infrastructure, run `python3 code/build.py` before uploading the template. The [build script](code/build.py) packages your changes into the Lambda function and ECS task definition.
 
 #### How do the MCP servers work?
 
@@ -197,7 +204,7 @@ Leave the optional IAM role blank when your sandbox permits it. Keep **Roll back
 
 *Rollback controls what happens when provisioning fails.*
 
-Scroll to **Capabilities**. Review the permissions in [the builder](code/build.py). Lambda reads the table and the container can also write reports. Acknowledge IAM creation and choose **Next**.
+Scroll to **Capabilities**. Review the permissions in [the builder](code/build.py). Lambda reads the table with `dynamodb:GetItem`. The ECS task also needs `dynamodb:PutItem` to save reports. Acknowledge IAM creation and choose **Next**.
 
 ![Without acknowledgment, CloudFormation blocks the deployment.](images/infra-create-07.png)
 
@@ -344,9 +351,11 @@ In **DynamoDB → Explore items**, select the lab table and choose **Scan → Ru
 
 *The job reached DONE alongside two products, one order and the feature flag.*
 
-### 6. Ask Amazon Bedrock about both products
+### 6. Will the stock last another week?
 
-Run the two questions. For each SKU the host offers one tool per Converse call and requires a tool request. It then supplies both results in a fresh ConverseStream prompt. The CloudShell IAM identity calls Bedrock. The Cognito token is for the HTTP API.
+The `chat` command runs the K42 keyboard scenario first, then repeats it for the M10 mouse. For each product, subtract projected demand from current stock before reading the model’s answer.
+
+Notice which credentials the client uses. It calls Bedrock directly with the CloudShell IAM identity and sends the Cognito token to the HTTP API. You don’t need to provision a dedicated model endpoint.
 
 ```bash
 python3 lab.py "$STACK" chat
@@ -520,6 +529,8 @@ aws s3api list-buckets --query "length(Buckets[?Name=='$BUCKET'])"
 
 ## Summary
 
-We used two MCP servers to answer one inventory question. The most useful test came after the calls succeeded. Checking the sign of a single number changed the recommendation from having spare keyboards to needing 13 more.
+With eight keyboards on hand and 21 projected sales, the team needs **13 more keyboards**. There are already enough mice to cover demand.
+
+StockPilot illustrates two design choices. The MCP servers enforce which data and operations each role can access. Keeping the replenishment calculation in code gives the team a way to check the recommendation even when the model misreads the sign of the balance.
 
 [Code](code/README.md) · [MCP](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) · [Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use.html) · [AgentCore Gateway](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html) · [Fargate](https://aws.amazon.com/fargate/pricing/) · [ELB](https://aws.amazon.com/elasticloadbalancing/pricing/) · [IPv4](https://aws.amazon.com/vpc/pricing/)
