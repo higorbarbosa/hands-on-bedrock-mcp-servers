@@ -43,6 +43,15 @@ flowchart LR
 
 ### 1. Prepare o modelo no CloudShell
 
+#### Conhecendo a estrutura do projeto
+
+📂 **hands-on-bedrock-mcp-servers/**<br>
+├─ 📄 [`stockpilot.json`](stockpilot.json) — template de implantação<br>
+├─ 📄 [`code/server.py`](code/server.py) — implementação das ferramentas MCP<br>
+└─ 📄 [`lab.py`](lab.py) — executa o cliente
+
+☁️ **O que será criado** · `aws s3 mb` — O S3 recebe o template. O CloudFormation cria o Cognito para login, uma API HTTP, Lambda para chamadas diretas, um balanceador para o ECS no Fargate e o DynamoDB para estoque.
+
 Abra o [CloudShell](https://console.aws.amazon.com/cloudshell/home?region=us-east-1) na barra do console. Mantenha o mesmo terminal aberto. O segundo comando mostra apenas o tamanho do ID da conta para validar a sessão com privacidade.
 
 ```bash
@@ -66,7 +75,7 @@ git clone --depth 1 https://github.com/higorbarbosa/hands-on-bedrock-mcp-servers
 cd "$STACK"
 ```
 
-#### Conhecendo a estrutura do projeto
+#### Confira a pasta local
 
 Você está na pasta que recebeu o nome da futura stack. Até aqui, você só baixou arquivos. Rode o comando abaixo e mantenha essa pasta como diretório de trabalho até o fim do lab.
 
