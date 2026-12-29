@@ -1,15 +1,23 @@
 # Hands-on | Criando servidores MCP com Amazon Bedrock, AWS Lambda e Amazon ECS
 [English](README.md) · **StockPilot** · AIP-C01 · Skill 2.1.7
 
-Quando você pergunta a um assistente se um produto ainda está disponível, a resposta pode mudar enquanto você digita. Mesmo que o modelo conheça cada detalhe do produto, ele precisa consultar o estoque. Como permitir essa consulta sem entregar ao modelo as chaves do banco de dados?
+Uma das primeiras decisões ao criar um assistente de IA é como conectá-lo aos sistemas que a empresa já usa. Pense em uma loja. O catálogo traz as características de cada produto, o sistema de estoque informa quantas unidades estão disponíveis e o histórico de vendas ajuda a estimar a demanda. Como fazer o assistente descobrir o que pode consultar em cada sistema e de quais informações precisa para fazer uma consulta?
 
-O **Model Context Protocol (MCP)** padroniza a conversa entre a aplicação e os servidores que oferecem ferramentas. O cliente MCP, dentro da aplicação, descobre quais operações estão disponíveis e quais campos cada uma exige. A aplicação escolhe o que apresentar ao modelo e confere a chamada sugerida antes de enviá-la ao servidor.
+É aí que entra o **Model Context Protocol (MCP)**. Ele é um protocolo aberto que define uma forma padrão de conectar aplicações de IA a ferramentas e fontes de dados externas. Na prática, isso permite que a aplicação use o mesmo procedimento para descobrir e chamar ferramentas de sistemas diferentes, mesmo que cada sistema tenha sua própria API.
+
+Mas o que é uma **ferramenta** nesse contexto? É uma operação que a aplicação pode solicitar, como consultar o estoque de um produto. Um **servidor MCP** disponibiliza essa operação e descreve como usá-la. Por exemplo, ele pode informar que a ferramenta `check_inventory` recebe o código do produto (`sku`) e devolve a quantidade disponível.
+
+O **cliente MCP** é a parte da aplicação que conversa com esse servidor. Neste laboratório, a aplicação apresenta as ferramentas ao modelo pelo Amazon Bedrock. Quando o modelo sugere uma chamada, a aplicação confere os argumentos e usa o cliente MCP para executá-la. Quem acessa o banco de dados é o servidor.
 
 ## O caso de uso
 
-Na nossa loja fictícia, a equipe de planejamento quer saber se o estoque de teclados de viagem vai durar mais uma semana. Para responder, o StockPilot precisa descobrir quantas unidades há na loja e estimar quantas vão sair. O vendedor pode consultar os dois números. Só quem planeja a reposição pode gerar o relatório. Nenhum dos dois faz uma compra pelo sistema.
+Na nossa loja fictícia, a equipe de planejamento tem uma dúvida para o **StockPilot**, o assistente que vamos usar neste laboratório. **O estoque do teclado de viagem K42 vai durar mais sete dias?**
 
-Antes de ler a resposta do modelo, tente prever o saldo do teclado K42. Depois vamos fazer o mesmo com um mouse e entender por que vale a pena deixar a conta no código.
+Saber quantos teclados há na loja resolve só metade do problema. Também precisamos estimar quantos serão vendidos nos próximos sete dias. Para isso, vamos criar dois servidores MCP na AWS. Um deles vai consultar o estoque atual com o AWS Lambda. O outro vai rodar no Amazon ECS com AWS Fargate e usar as vendas dos últimos sete dias como estimativa para os próximos sete.
+
+Vamos testar também os limites de acesso. Um vendedor pode consultar os dois números, mas só a equipe de planejamento pode gerar o relatório de reposição. Nenhum dos dois perfis pode fazer compras pelo StockPilot.
+
+Quando os resultados aparecerem, tente calcular o saldo do K42 antes de ler a resposta do modelo. Depois vamos repetir o teste com um mouse para entender por que vale a pena deixar essa conta no código.
 
 ## Dois caminhos para consultar o mesmo estoque
 
